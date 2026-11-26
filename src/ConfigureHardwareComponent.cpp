@@ -31,9 +31,9 @@ ConfigureHardwareComponent::ConfigureHardwareComponent(ConfigureHardwareWindow &
 	hardwareInterfaceSelector.setTextWhenNothingSelected("Select Hardware Interface");
 
 #ifdef ISOBUS_WINDOWSINNOMAKERUSB2CAN_AVAILABLE
-	hardwareInterfaceSelector.addItemList({ "PEAK PCAN USB", "Innomaker2CAN", "TouCAN", "SysTec", "SLCAN" }, 1);
+	hardwareInterfaceSelector.addItemList({ "PEAK PCAN USB", "Innomaker2CAN", "TouCAN", "SysTec", "candleLight / gs_usb (WinUSB)", "SLCAN" }, 1);
 #else
-	hardwareInterfaceSelector.addItemList({ "PEAK PCAN USB", "Innomaker2CAN (not supported with mingw)", "TouCAN", "SysTec", "SLCAN" }, 1);
+	hardwareInterfaceSelector.addItemList({ "PEAK PCAN USB", "Innomaker2CAN (not supported with mingw)", "TouCAN", "SysTec", "candleLight / gs_usb (WinUSB)", "SLCAN" }, 1);
 #endif
 	int selectedID = 1;
 
@@ -51,7 +51,7 @@ ConfigureHardwareComponent::ConfigureHardwareComponent(ConfigureHardwareWindow &
 	hardwareInterfaceSelector.setTopLeftPosition(10, 80);
 	hardwareInterfaceSelector.onChange = [this]() {
 		touCANSerialEditor.setVisible(3 == hardwareInterfaceSelector.getSelectedId());
-		slcanPortEditor.setVisible(5 == hardwareInterfaceSelector.getSelectedId());
+		slcanPortEditor.setVisible(6 == hardwareInterfaceSelector.getSelectedId());
 		repaint();
 	};
 	addAndMakeVisible(hardwareInterfaceSelector);
@@ -77,8 +77,6 @@ ConfigureHardwareComponent::ConfigureHardwareComponent(ConfigureHardwareWindow &
 	addAndMakeVisible(socketCANNameEditor);
 #endif
 	okButton.onClick = [this, &parent]() {
-		parent.setVisible(false);
-
 #ifdef JUCE_WINDOWS
 		if (3 == hardwareInterfaceSelector.getSelectedId()) // TouCAN
 		{
@@ -86,10 +84,10 @@ ConfigureHardwareComponent::ConfigureHardwareComponent(ConfigureHardwareWindow &
 			std::static_pointer_cast<isobus::TouCANPlugin>(parentCANDrivers.at(hardwareInterfaceSelector.getSelectedId() - 1))->reconfigure(0, static_cast<std::uint32_t>(serial));
 		}
 
-		if (5 == hardwareInterfaceSelector.getSelectedId()) // SLCAN
+		if (6 == hardwareInterfaceSelector.getSelectedId()) // SLCAN
 		{
 			auto port = slcanPortEditor.getText().toStdString();
-			std::static_pointer_cast<aog::SLCANInterface>(parentCANDrivers.at(4))->set_port_name(port);
+			std::static_pointer_cast<aog::SLCANInterface>(parentCANDrivers.at(5))->set_port_name(port);
 		}
 
 		if (nullptr != isobus::CANHardwareInterface::get_assigned_can_channel_frame_handler(0))
@@ -103,6 +101,10 @@ ConfigureHardwareComponent::ConfigureHardwareComponent(ConfigureHardwareWindow &
 		isobus::CANStackLogger::info("Updated socket CAN interface name to: " + socketCANNameEditor.getText().toStdString());
 #endif
 		parent.parentServer.save_settings();
+		parent.exitModalState(1);
+		parent.setVisible(false);
+		// The dialog is hidden rather than destroyed, so its text caret would otherwise outlive it
+		parent.parentServer.release_text_input_focus();
 	};
 }
 
