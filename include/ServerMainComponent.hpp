@@ -16,6 +16,7 @@
 #include "LoggerComponent.hpp"
 #include "SoftKeyMaskComponent.hpp"
 #include "SoftKeyMaskRenderAreaComponent.hpp"
+#include "ToneAudioSource.hpp"
 #include "UpdateChecker.hpp"
 #include "VT_NumberComponent.hpp"
 #include "VersionStorage.hpp"
@@ -123,6 +124,16 @@ public:
 
 	/// @brief Closes the input dialog the working set has open, without taking its value
 	std::uint16_t abort_input(std::shared_ptr<isobus::VirtualTerminalServerManagedWorkingSet> workingSet) override;
+
+	/// @brief Plays the tone a client asks for (Control Audio Signal), replacing the one playing; 0 activations stops it
+	void control_audio_signal(std::uint8_t activations,
+	                          std::uint16_t frequencyHz,
+	                          std::uint16_t onTimeMs,
+	                          std::uint16_t offTimeMs,
+	                          std::shared_ptr<isobus::ControlFunction> source) override;
+
+	/// @brief Sets the volume of the Control Audio Signal tone (alarm mask sounds are not changed)
+	void set_audio_volume(std::uint8_t volumePercent, std::shared_ptr<isobus::ControlFunction> source) override;
 
 	std::uint8_t get_user_layout_datamask_bg_color() const override;
 	std::uint8_t get_user_layout_softkeymask_bg_color() const override;
@@ -349,6 +360,8 @@ private:
 	AudioFormatManager alarmFormatManager;
 	std::unique_ptr<AudioFormatReaderSource> alarmSoundSource;
 	AudioTransportSource alarmTransport; ///< Detached with setSource(nullptr), because stop() sleeps until the audio thread has faded out
+	ToneAudioSource audioSignalTone; ///< Control Audio Signal from a client
+	MixerAudioSource audioMixer; ///< Alarm mask sound and audio signal tone together; declared after its inputs, so it goes first
 	AudioSourcePlayer alarmPlayer;
 	AudioDeviceManager mAudioDeviceManager;
 	std::unique_ptr<isobus::TimeDateInterface> timeServingInterface;

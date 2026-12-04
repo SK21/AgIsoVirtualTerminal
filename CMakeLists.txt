@@ -121,6 +121,7 @@ set(AGISOVT_SOURCES
     "src/InputStringComponent.cpp"
     "src/NumberComponent.cpp"
     "src/AlarmMaskAudio.cpp"
+    "src/ToneAudioSource.cpp"
     "src/NumericKeypadComponent.cpp"
     "src/AppImages.cpp"
     "src/ASCIILogFile.cpp"
