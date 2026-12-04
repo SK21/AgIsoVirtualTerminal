@@ -88,7 +88,9 @@ ServerMainComponent::ServerMainComponent(
 
 	alarmFormatManager.registerBasicFormats();
 	mAudioDeviceManager.initialise(0, 1, nullptr, true);
-	alarmPlayer.setSource(&alarmTransport);
+	audioMixer.addInputSource(&alarmTransport, false);
+	audioMixer.addInputSource(&audioSignalTone, false);
+	alarmPlayer.setSource(&audioMixer);
 	mAudioDeviceManager.addAudioCallback(&alarmPlayer);
 	addAndMakeVisible(workingSetSelector);
 	addAndMakeVisible(dataMaskRenderer);
@@ -141,6 +143,27 @@ ServerMainComponent::ServerMainComponent(
 ServerMainComponent::~ServerMainComponent()
 {
 	setApplicationCommandManagerToWatch(nullptr);
+}
+
+void ServerMainComponent::control_audio_signal(std::uint8_t activations,
+                                               std::uint16_t frequencyHz,
+                                               std::uint16_t onTimeMs,
+                                               std::uint16_t offTimeMs,
+                                               std::shared_ptr<isobus::ControlFunction>)
+{
+	if (0 == activations)
+	{
+		audioSignalTone.stop();
+	}
+	else
+	{
+		audioSignalTone.start(activations, frequencyHz, onTimeMs, offTimeMs);
+	}
+}
+
+void ServerMainComponent::set_audio_volume(std::uint8_t volumePercent, std::shared_ptr<isobus::ControlFunction>)
+{
+	audioSignalTone.set_volume(volumePercent);
 }
 
 bool ServerMainComponent::get_is_enough_memory(std::uint32_t) const
