@@ -55,6 +55,29 @@ void SLCANInterface::open()
         return;
     }
 
+    bool opened = false;
+    {
+        std::lock_guard<std::mutex> lock(m_portMutex);
+        opened = openPortLocked(false);
+    }
+    if (!opened) {
+        return;
+    }
+
+    m_isOpen = true;
+    m_portUp = true;
+    m_rxBufferPos = 0;
+
+    // Start receive thread
+    m_rxThreadRunning = true;
+    m_rxThread = std::thread(&SLCANInterface::receiveThreadFunc, this);
+
+    m_isValid = true;
+    isobus::CANStackLogger::info("SLCAN: Opened " + m_portName + " at " + std::to_string(m_canBitrate) + " bps");
+}
+
+bool SLCANInterface::openPortLocked(bool quiet)
+{
 #ifdef _WIN32
     // Open serial port on Windows
     std::string fullPortName = "\\\\.\\" + m_portName;
@@ -69,8 +92,8 @@ void SLCANInterface::open()
     );
 
     if (m_serialHandle == INVALID_HANDLE_VALUE) {
-        isobus::CANStackLogger::error("SLCAN: Failed to open " + m_portName + " - error " + std::to_string(GetLastError()));
-        return;
+        if (!quiet) isobus::CANStackLogger::error("SLCAN: Failed to open " + m_portName + " - error " + std::to_string(GetLastError()));
+        return false;
     }
 
     // Configure serial port
@@ -78,10 +101,10 @@ void SLCANInterface::open()
     dcb.DCBlength = sizeof(dcb);
 
     if (!GetCommState(m_serialHandle, &dcb)) {
-        isobus::CANStackLogger::error("SLCAN: Failed to get comm state");
+        if (!quiet) isobus::CANStackLogger::error("SLCAN: Failed to get comm state");
         CloseHandle(m_serialHandle);
         m_serialHandle = INVALID_HANDLE_VALUE;
-        return;
+        return false;
     }
 
     dcb.BaudRate = m_serialBaudRate;
@@ -98,10 +121,10 @@ void SLCANInterface::open()
     dcb.fInX = FALSE;
 
     if (!SetCommState(m_serialHandle, &dcb)) {
-        isobus::CANStackLogger::error("SLCAN: Failed to set comm state");
+        if (!quiet) isobus::CANStackLogger::error("SLCAN: Failed to set comm state");
         CloseHandle(m_serialHandle);
         m_serialHandle = INVALID_HANDLE_VALUE;
-        return;
+        return false;
     }
 
     // Set timeouts
@@ -113,10 +136,10 @@ void SLCANInterface::open()
     timeouts.WriteTotalTimeoutConstant = 100;
 
     if (!SetCommTimeouts(m_serialHandle, &timeouts)) {
-        isobus::CANStackLogger::error("SLCAN: Failed to set timeouts");
+        if (!quiet) isobus::CANStackLogger::error("SLCAN: Failed to set timeouts");
         CloseHandle(m_serialHandle);
         m_serialHandle = INVALID_HANDLE_VALUE;
-        return;
+        return false;
     }
 
     // Clear buffers
@@ -126,18 +149,18 @@ void SLCANInterface::open()
     // Linux serial port
     m_serialFd = ::open(m_portName.c_str(), O_RDWR | O_NOCTTY | O_NONBLOCK);
     if (m_serialFd < 0) {
-        isobus::CANStackLogger::error("SLCAN: Failed to open " + m_portName);
-        return;
+        if (!quiet) isobus::CANStackLogger::error("SLCAN: Failed to open " + m_portName);
+        return false;
     }
 
     struct termios tty;
     memset(&tty, 0, sizeof(tty));
 
     if (tcgetattr(m_serialFd, &tty) != 0) {
-        isobus::CANStackLogger::error("SLCAN: Failed to get termios");
+        if (!quiet) isobus::CANStackLogger::error("SLCAN: Failed to get termios");
         ::close(m_serialFd);
         m_serialFd = -1;
-        return;
+        return false;
     }
 
     // Set baud rate
@@ -162,62 +185,43 @@ void SLCANInterface::open()
     tty.c_cc[VTIME] = 1;
 
     if (tcsetattr(m_serialFd, TCSANOW, &tty) != 0) {
-        isobus::CANStackLogger::error("SLCAN: Failed to set termios");
+        if (!quiet) isobus::CANStackLogger::error("SLCAN: Failed to set termios");
         ::close(m_serialFd);
         m_serialFd = -1;
-        return;
+        return false;
     }
 
     tcflush(m_serialFd, TCIOFLUSH);
 #endif
 
-    m_isOpen = true;
-
     // Initialize slcan adapter
     // First close any existing CAN connection
-    sendCommand("C\r");
+    writeLocked("C\r");
     std::this_thread::sleep_for(std::chrono::milliseconds(50));
 
     // Set CAN bitrate
     char bitrateCmd[4] = {'S', getBitrateCommand(m_canBitrate), '\r', '\0'};
-    if (!sendCommand(bitrateCmd)) {
-        isobus::CANStackLogger::error("SLCAN: Failed to set bitrate");
-        close();
-        return;
+    if (!writeLocked(bitrateCmd)) {
+        if (!quiet) isobus::CANStackLogger::error("SLCAN: Failed to set bitrate");
+        closePortLocked();
+        return false;
     }
     std::this_thread::sleep_for(std::chrono::milliseconds(50));
 
     // Open CAN channel
-    if (!sendCommand("O\r")) {
-        isobus::CANStackLogger::error("SLCAN: Failed to open CAN channel");
-        close();
-        return;
+    if (!writeLocked("O\r")) {
+        if (!quiet) isobus::CANStackLogger::error("SLCAN: Failed to open CAN channel");
+        closePortLocked();
+        return false;
     }
     std::this_thread::sleep_for(std::chrono::milliseconds(50));
-
-    // Start receive thread
-    m_rxThreadRunning = true;
-    m_rxThread = std::thread(&SLCANInterface::receiveThreadFunc, this);
-
-    m_isValid = true;
-    isobus::CANStackLogger::info("SLCAN: Opened " + m_portName + " at " + std::to_string(m_canBitrate) + " bps");
+    return true;
 }
 
-void SLCANInterface::close()
+void SLCANInterface::closePortLocked()
 {
-    if (!m_isOpen) {
-        return;
-    }
-
-    m_isValid = false;
-    m_rxThreadRunning = false;
-
-    if (m_rxThread.joinable()) {
-        m_rxThread.join();
-    }
-
-    // Close CAN channel
-    sendCommand("C\r");
+    // Close CAN channel (fails quietly when the adapter is gone)
+    writeLocked("C\r");
 
 #ifdef _WIN32
     if (m_serialHandle != INVALID_HANDLE_VALUE) {
@@ -230,7 +234,28 @@ void SLCANInterface::close()
         m_serialFd = -1;
     }
 #endif
+}
 
+void SLCANInterface::close()
+{
+    if (!m_isOpen) {
+        return;
+    }
+
+    m_isValid = false;
+    m_rxThreadRunning = false;
+    m_rxCondition.notify_all();
+
+    if (m_rxThread.joinable()) {
+        m_rxThread.join();
+    }
+
+    {
+        std::lock_guard<std::mutex> lock(m_portMutex);
+        closePortLocked();
+    }
+
+    m_portUp = false;
     m_isOpen = false;
     isobus::CANStackLogger::info("SLCAN: Closed " + m_portName);
 }
@@ -252,7 +277,7 @@ char SLCANInterface::getBitrateCommand(uint32_t bitrate)
     }
 }
 
-bool SLCANInterface::sendCommand(const std::string& cmd)
+bool SLCANInterface::writeLocked(const std::string& cmd)
 {
 #ifdef _WIN32
     if (m_serialHandle == INVALID_HANDLE_VALUE) {
@@ -273,9 +298,18 @@ bool SLCANInterface::sendCommand(const std::string& cmd)
 #endif
 }
 
+bool SLCANInterface::sendCommand(const std::string& cmd)
+{
+    std::lock_guard<std::mutex> lock(m_portMutex);
+    return writeLocked(cmd);
+}
+
+// -1 = the port failed (adapter unplugged): the receive thread closes it and retries
 int SLCANInterface::readData(char* buffer, size_t maxLen, uint32_t timeoutMs)
 {
+    std::lock_guard<std::mutex> lock(m_portMutex);
 #ifdef _WIN32
+    (void)timeoutMs;  // the port's read timeouts (1 ms) apply
     if (m_serialHandle == INVALID_HANDLE_VALUE) {
         return -1;
     }
@@ -283,6 +317,14 @@ int SLCANInterface::readData(char* buffer, size_t maxLen, uint32_t timeoutMs)
     DWORD bytesRead = 0;
     if (!ReadFile(m_serialHandle, buffer, (DWORD)maxLen, &bytesRead, nullptr)) {
         return -1;
+    }
+    if (bytesRead == 0) {
+        // some USB serial drivers keep returning 0 bytes once unplugged: the port's status call fails then
+        DWORD errors = 0;
+        COMSTAT status;
+        if (!ClearCommError(m_serialHandle, &errors, &status)) {
+            return -1;
+        }
     }
     return (int)bytesRead;
 #else
@@ -300,15 +342,22 @@ int SLCANInterface::readData(char* buffer, size_t maxLen, uint32_t timeoutMs)
 
     int ret = select(m_serialFd + 1, &fds, nullptr, nullptr, &tv);
     if (ret > 0) {
-        return read(m_serialFd, buffer, maxLen);
+        ssize_t got = read(m_serialFd, buffer, maxLen);
+        return (got > 0) ? (int)got : -1;  // readable with nothing to read = hung up
     }
-    return 0;
+    return (ret < 0) ? -1 : 0;
 #endif
 }
 
 bool SLCANInterface::read_frame(isobus::CANMessageFrame& canFrame)
 {
-    std::lock_guard<std::mutex> lock(m_rxMutex);
+    std::unique_lock<std::mutex> lock(m_rxMutex);
+
+    // Wait for a frame (as the other drivers block): AgIsoStack's receive thread calls this in a loop and only
+    // yields when it returns false, so returning at once kept a CPU core busy
+    if (m_rxQueue.empty()) {
+        m_rxCondition.wait_for(lock, std::chrono::milliseconds(100), [this] { return !m_rxQueue.empty() || !m_rxThreadRunning; });
+    }
 
     if (m_rxQueue.empty()) {
         return false;
@@ -321,8 +370,8 @@ bool SLCANInterface::read_frame(isobus::CANMessageFrame& canFrame)
 
 bool SLCANInterface::write_frame(const isobus::CANMessageFrame& canFrame)
 {
-    if (!m_isValid) {
-        return false;
+    if (!m_isValid || !m_portUp) {
+        return false;  // no log while the adapter is unplugged (the stack sends often)
     }
 
     std::string encoded = encodeFrame(canFrame);
@@ -342,7 +391,37 @@ void SLCANInterface::receiveThreadFunc()
     char tempBuffer[64];
 
     while (m_rxThreadRunning) {
+        if (!m_portUp) {
+            // Adapter unplugged: try the same port again every second (in 50 ms steps, so close() isn't held up)
+            for (int i = 0; i < 20 && m_rxThreadRunning; i++) {
+                std::this_thread::sleep_for(std::chrono::milliseconds(50));
+            }
+            if (m_rxThreadRunning) {
+                bool opened = false;
+                {
+                    std::lock_guard<std::mutex> lock(m_portMutex);
+                    opened = openPortLocked(true);
+                }
+                if (opened) {
+                    m_rxBufferPos = 0;
+                    m_portUp = true;
+                    isobus::CANStackLogger::info("SLCAN: Reconnected " + m_portName);
+                }
+            }
+            continue;
+        }
+
         int bytesRead = readData(tempBuffer, sizeof(tempBuffer), 10);
+
+        if (bytesRead < 0) {
+            m_portUp = false;
+            {
+                std::lock_guard<std::mutex> lock(m_portMutex);
+                closePortLocked();
+            }
+            isobus::CANStackLogger::warn("SLCAN: " + m_portName + " lost, retrying every second");
+            continue;
+        }
 
         if (bytesRead > 0) {
             for (int i = 0; i < bytesRead; i++) {
@@ -355,8 +434,11 @@ void SLCANInterface::receiveThreadFunc()
 
                         isobus::CANMessageFrame frame;
                         if (parseFrame(m_rxBuffer, m_rxBufferPos, frame)) {
-                            std::lock_guard<std::mutex> lock(m_rxMutex);
-                            m_rxQueue.push(frame);
+                            {
+                                std::lock_guard<std::mutex> lock(m_rxMutex);
+                                m_rxQueue.push(frame);
+                            }
+                            m_rxCondition.notify_one();
                         }
                         m_rxBufferPos = 0;
                     }
@@ -364,9 +446,9 @@ void SLCANInterface::receiveThreadFunc()
                     m_rxBuffer[m_rxBufferPos++] = c;
                 }
             }
+        } else {
+            std::this_thread::sleep_for(std::chrono::milliseconds(2));
         }
-
-        std::this_thread::sleep_for(std::chrono::milliseconds(2));
     }
 }
 

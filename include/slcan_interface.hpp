@@ -10,6 +10,7 @@
 #include "isobus/hardware_integration/can_hardware_plugin.hpp"
 #include <string>
 #include <atomic>
+#include <condition_variable>
 #include <mutex>
 #include <queue>
 #include <thread>
@@ -49,6 +50,16 @@ private:
     /// @brief Get slcan bitrate command for CAN bitrate
     char getBitrateCommand(uint32_t bitrate);
 
+    /// @brief Open and configure the serial port and start the adapter's CAN channel (m_portMutex held)
+    /// @param quiet true = no error log (reconnect attempts every second)
+    bool openPortLocked(bool quiet);
+
+    /// @brief Close the adapter's CAN channel and the serial port (m_portMutex held)
+    void closePortLocked();
+
+    /// @brief Write to the serial port (m_portMutex held)
+    bool writeLocked(const std::string& cmd);
+
     /// @brief Send command to slcan adapter
     bool sendCommand(const std::string& cmd);
 
@@ -78,7 +89,12 @@ private:
 
     // Receive buffer and queue
     std::mutex m_rxMutex;
+    std::condition_variable m_rxCondition;  ///< read_frame waits on it, so the stack's receive thread doesn't spin
     std::queue<isobus::CANMessageFrame> m_rxQueue;
+
+    // Serial port: guards the handle, which the receive thread closes and reopens after the adapter is unplugged
+    std::mutex m_portMutex;
+    std::atomic<bool> m_portUp{false};
     char m_rxBuffer[256];
     size_t m_rxBufferPos = 0;
 
